@@ -1,0 +1,21 @@
+rules_version = '2';
+// CampusCart Firebase Storage rules — publish in Firebase Console > Storage > Rules.
+// Product/profile images: public read, verified owner write, images only, max 5MB.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function verified() { return request.auth != null && request.auth.token.email_verified == true; }
+    function validImage() {
+      return request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+    match /products/{uid}/{file} {
+      allow read: if true;
+      allow write: if verified() && request.auth.uid == uid && validImage();
+    }
+    match /profiles/{uid}/{file} {
+      allow read: if true;
+      allow write: if verified() && request.auth.uid == uid && validImage();
+    }
+    match /{allPaths=**} { allow read, write: if false; }
+  }
+}

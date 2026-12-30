@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments :: head}"></head>
+<body th:attr="data-page=${page},data-id=${id}">
+<th:block th:replace="~{fragments :: top}"></th:block>
+<main class="wrap page" id="app"><th:block th:replace="~{fragments :: skeleton}"></th:block></main>
+<th:block th:replace="~{fragments :: bottom}"></th:block>
+</body>
+</html>
