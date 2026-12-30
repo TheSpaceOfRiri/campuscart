@@ -1841,8 +1841,12 @@ function setBuddyState(state, revertMs = 0) {
   if (revertMs) buddyStateTimer = setTimeout(() => setBuddyState("idle"), revertMs);
 }
 window.cartBuddyCelebrate = () => setBuddyState("thumbs", 2000);
-const BUDDY_CHIPS = ["📚 Books under ৳500", "🚲 Rent a bicycle",
-  "💻 Electronics", "How do I post an item?"];
+/* Chips display an emoji label but send the clean query text. */
+const BUDDY_CHIPS = [
+  { label:"📚 Books under ৳500", query:"Books under ৳500" },
+  { label:"🚲 Rent a bicycle", query:"Rent a bicycle" },
+  { label:"💻 Electronics", query:"Electronics" },
+  { label:"How do I post an item?", query:"How do I post an item?" }];
 /* Conversational replies when no AI key is configured (Gemini/Groq phrase
    these instead when available). Returns null for listing searches. */
 function buddyLocalReply(text) {
@@ -1888,6 +1892,60 @@ function buddyLocalReply(text) {
     return "No problem! I'll be standing right here if you need me. 🦊";
   return null;
 }
+
+/* Local listing search: parses category + price ceiling from natural
+   queries ("Books under ৳500", "Java book under 500") and searches
+   real Firestore listings merged with the starter catalogue, so it
+   still answers before anything is published. */
+const BUDDY_CATEGORY_WORDS = {
+  "Books & Academic":["book","books","textbook","novel","guide","academic","notes"],
+  "Electronics":["electronics","electronic","laptop","phone","smartphone","tablet","monitor","camera","computer"],
+  "Gadgets & Accessories":["gadget","gadgets","headphones","earbuds","keyboard","powerbank","smartwatch","accessories"],
+  "Clothing & Fashion":["clothing","clothes","fashion","hoodie","jeans","sneakers","shirt","tshirt","backpack","dress"],
+  "Furniture":["furniture","chair","table","bookshelf","mattress","lamp","desk","bed"],
+  "Stationery":["stationery","notebook","notebooks","pen","calculator","paper","art"],
+  "Sports Equipment":["sports","sport","cricket","football","badminton","bicycle","cycle","dumbbell","dumbbells","racket"],
+  "Other Items":["guitar","chess","kettle","plant","mug","mugs"] };
+function buddySearch(products, text) {
+  const clean = text.toLowerCase().replace(/[^a-z0-9৳ ]/g, " ");
+  const budget = clean.match(/(?:under|below|less than|max|within|up to|budget(?: of)?)\s*(?:tk|৳|bdt)?\s*([0-9][0-9,]*)/)
+    || clean.match(/৳\s*([0-9][0-9,]*)/);
+  const max = budget ? parseInt(budget[1].replace(/,/g, ""), 10) : null;
+  const stem = w => w.length > 3 && w.endsWith("s") ? w.slice(0, -1) : w;
+  const words = clean.replace(/(under|below|less than|max|within|up to|budget)\s*(tk|৳|bdt)?\s*[0-9,]+/g, " ")
+    .split(/\s+/).map(stem)
+    .filter(w => w.length > 2 && !["need","want","looking","find","show","please","second","hand","used","cheap","buy","the","for","any","some","give","get"].includes(w));
+  const category = Object.keys(BUDDY_CATEGORY_WORDS).find(cat =>
+    BUDDY_CATEGORY_WORDS[cat].some(w => words.includes(stem(w))));
+  const rentIntent = /\b(rent|borrow)\b/.test(clean);
+  /* Specific keywords (java, bicycle, headphones) narrow the results
+     when they match; otherwise the category + budget still answers. */
+  const generic = ["book","academic","electronic","gadget","accessorie","clothing","cloth","fashion","furniture","stationery","sport","other","item"];
+  const specific = words.filter(w => !generic.includes(w) && !["rent","borrow","sell","exchange","free"].includes(w));
+  const scored = products
+    .filter(p => p.availabilityStatus === "Available" && !isWanted(p))
+    .filter(p => max === null || (p.price || 0) <= max)
+    .filter(p => !category || p.category === category)
+    .map(p => {
+      const hay = (p.title + " " + p.description + " " + p.category).toLowerCase();
+      let score = words.filter(w => hay.includes(w)).length;
+      if (category && p.category === category) score += 2;
+      if (rentIntent && p.listingType === "Rent") score += 2;
+      return { p, score };
+    })
+    .filter(x => x.score > 0);
+  const narrowed = specific.length
+    ? scored.filter(x => specific.some(w =>
+        (x.p.title + " " + x.p.description).toLowerCase().includes(w)))
+    : [];
+  const typeRank = t => ({ Sell:0, Rent:1, "Free Giveaway":2, Exchange:3 }[t] ?? 4);
+  const found = (narrowed.length ? narrowed : scored)
+    .sort((a, b) => b.score - a.score
+      || typeRank(a.p.listingType) - typeRank(b.p.listingType)
+      || (a.p.price || 0) - (b.p.price || 0))
+    .slice(0, 5).map(x => x.p);
+  return { found, max };
+}
 function initBuddy() {
   const buddy = $("#buddy"), msgs = $("#buddyMsgs"), btn = $("#buddyBtn"),
     launcher = $("#buddyLauncher"), teaser = $("#buddyTeaser"),
@@ -1902,9 +1960,9 @@ function initBuddy() {
     greeted = true;
     msgs.innerHTML = `<div class="bubble them">Assalamualaikum! I'm CartBuddy. Tell me what you need — like “Java book under ৳500” — and I'll search the real listings.</div>
       <div class="buddy-chips" id="buddyChips">${BUDDY_CHIPS.map(c =>
-        `<button class="buddy-chip" type="button">${esc(c)}</button>`).join("")}</div>`;
+        `<button class="buddy-chip" type="button" data-query="${esc(c.query)}">${esc(c.label)}</button>`).join("")}</div>`;
     msgs.querySelectorAll(".buddy-chip").forEach(chip =>
-      chip.onclick = () => sendMessage(chip.textContent.trim()));
+      chip.onclick = () => sendMessage(chip.dataset.query));
   }
   function hideTeaser() { teaser.hidden = true; clearTimeout(teaserTimer); }
   function openBuddy() {
@@ -2002,22 +2060,15 @@ function initBuddy() {
       return;
     }
     try {
-      const products = (await fetchProducts()).filter(p => p.availabilityStatus === "Available");
-      const budgetMatch = text.match(/(?:under|below|max|within)\s*(?:tk|৳|bdt)?\s*([0-9][0-9,]*)/i);
-      const max = budgetMatch ? parseInt(budgetMatch[1].replace(/,/g,""),10) : null;
-      const words = text.toLowerCase()
-        .replace(/(under|below|max|within)\s*(tk|৳|bdt)?\s*[0-9,]+/g,"")
-        .split(/[^a-z0-9]+/)
-        .filter(w => w.length>2 && !["need","want","looking","find","show","please","second","hand","used","cheap","buy","rent","the","for"].includes(w));
-      const found = products
-        .map(p => { const hay = (p.title+" "+p.description+" "+p.category).toLowerCase();
-          return { p, score: words.filter(w=>hay.includes(w)).length }; })
-        .filter(x => x.score>0 && (max===null || x.p.price<=max))
-        .sort((a,b)=>b.score-a.score).slice(0,5).map(x=>x.p);
+      /* Real listings + starter catalogue, so search answers even
+         before the catalogue is published to Firestore. */
+      let real = [];
+      try { real = await fetchProducts(); } catch { /* catalogue still answers */ }
+      const products = withCatalogue(real.filter(p => p.availabilityStatus === "Available")).list;
+      const { found, max } = buddySearch(products, text);
       let reply = found.length
-        ? `Here ${found.length===1?"is 1 real listing":"are "+found.length+" real listings"}${max?" under "+taka(max):""}:`
-        : `Hmm, I searched the real listings and couldn't find “${text}” yet. 🦊 Try a category like Books or Electronics, post a Buy request so sellers come to you, or ask me how CampusCart works!`;
-      let note = "";
+        ? `Here ${found.length===1?"is 1 listing":"are "+found.length+" listings"}${max?" under "+taka(max):""} for you:`
+        : `Hmm, I searched the listings and couldn't find “${text}” yet. 🦊 Try a category like Books or Electronics, post a Buy request so sellers come to you, or ask me how CampusCart works!`;
       try {
         const r = await fetch("/api/cartbuddy", { method:"POST",
           headers:{ "Content-Type":"application/json" },
@@ -2026,10 +2077,9 @@ function initBuddy() {
             university:p.university, category:p.category, listingType:p.listingType })) }) });
         const data = await r.json();
         if (data.aiUsed && data.reply) reply = data.reply;
-        else if (!data.aiConfigured) note = " (AI isn't configured on the server yet, so this is live listing search only.)";
-      } catch { note = " (AI phrasing unavailable right now — showing live search results.)"; }
+      } catch { /* local reply stands */ }
       wait.removeAttribute("aria-label");
-      wait.innerHTML = esc(reply) + esc(note) + found.map(p => `
+      wait.innerHTML = esc(reply) + found.map(p => `
         <a class="buddy-card" href="/product/${p.id}" style="margin-top:9px">
           <img src="${esc((p.imageUrls&&p.imageUrls[0])||PLACEHOLDER)}" onerror="this.src='${PLACEHOLDER}'">
           <span><b>${esc(p.title)}</b><br><span class="small muted">${p.price?taka(p.price):"Free"} · ${esc(p.condition)} · ${esc(p.university)}</span></span>
