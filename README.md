@@ -55,6 +55,15 @@ Tests: `mvn test` · Package: `mvn package` → `java -jar target/campuscart-1.0
   `users/{uid}`. Unverified users cannot post listings, message sellers or send
   transaction requests (enforced in the UI *and* by Firestore rules).
   Forgot-password sends a real Firebase reset email.
+- **Google + Facebook sign-in** buttons are on the login/signup pages
+  (Firebase `signInWithPopup`); first social login creates/merges the
+  `users/{uid}` profile. To enable: Firebase Console → Authentication →
+  Sign-in method → enable **Google** (one click). For **Facebook**, first
+  create a Meta app at developers.facebook.com, then enable Facebook in
+  Firebase Console with that app's ID + secret, and add Firebase's OAuth
+  redirect URI (`https://campuscart-8bca8.firebaseapp.com/__/auth/handler`)
+  to the Meta app's Facebook Login settings. Until a provider is enabled,
+  its button shows a friendly "isn't enabled yet" message.
 - **Cloud Firestore** (production mode, `asia-south1`) with this repo's
   `firestore.rules` published: products/users/reviews public-read; product
   create requires a verified email and ownership; conversations/messages are

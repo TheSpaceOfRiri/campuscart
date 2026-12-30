@@ -6,7 +6,7 @@ import { initializeApp } from "/js/vendor/firebase-app.js";
 import {
   getAuth, onAuthStateChanged, createUserWithEmailAndPassword,
   signInWithEmailAndPassword, sendEmailVerification, sendPasswordResetEmail,
-  signOut, updateProfile
+  signOut, updateProfile, GoogleAuthProvider, FacebookAuthProvider, signInWithPopup
 } from "/js/vendor/firebase-auth.js";
 import {
   getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc,
@@ -217,6 +217,10 @@ function errBox(e) {
     "auth/invalid-email":"That email address doesn't look valid.",
     "auth/too-many-requests":"Too many attempts. Please wait a bit and try again.",
     "auth/network-request-failed":"Network problem — check your connection and retry.",
+    "auth/account-exists-with-different-credential":"An account already exists with this email using a different sign-in method. Log in with your original method first.",
+    "auth/popup-closed-by-user":"Sign-in popup was closed. Please try again.",
+    "auth/cancelled-popup-request":"Sign-in popup was closed. Please try again.",
+    "auth/operation-not-allowed":"This sign-in method isn't enabled yet. Please use email and password for now.",
     "permission-denied":"Firestore refused that action (security rules). You may need to verify your email first."
   };
   return `<div class="alert err">${esc(map[e.code] || e.message || "Something went wrong.")}</div>`;
@@ -1010,11 +1014,51 @@ function authShell(title, sub, inner, glass) {
     <h2>${title}</h2><p class="muted" style="margin:0">${sub}</p></div>
     <div id="authMsg"></div>${inner}</div></div>`;
 }
+
+const G_ICON = `<svg width="19" height="19" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>`;
+const FB_ICON = `<svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><path fill="#1877F2" d="M24 12a12 12 0 1 0-13.9 11.9v-8.4h-3v-3.5h3V9.4c0-3 1.8-4.7 4.5-4.7 1.3 0 2.7.2 2.7.2v3h-1.5c-1.5 0-2 .9-2 1.9V12h3.4l-.5 3.5h-2.9v8.4A12 12 0 0 0 24 12z"/></svg>`;
+function socialButtons() {
+  return `<div class="social-auth">
+    <button type="button" class="btn social-btn" data-social="google">${G_ICON} Continue with Google</button>
+    <button type="button" class="btn social-btn" data-social="facebook">${FB_ICON} Continue with Facebook</button>
+    <div class="auth-divider"><span>or with email</span></div></div>`;
+}
+async function ensureSocialProfile(user) {
+  const ref = doc(db,"users",user.uid);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
+    await setDoc(ref, {
+      fullName: user.displayName || "", email: user.email || "",
+      university: "", department: "", studentId: "", role: "STUDENT",
+      emailVerified: !!user.emailVerified, accountStatus: "ACTIVE",
+      contactPreference: "CampusCart messages", phone: "", bio: "",
+      profileImage: user.photoURL || "", createdAt: serverTimestamp() });
+  } else {
+    const d = snap.data(), patch = {};
+    if (!d.fullName && user.displayName) patch.fullName = user.displayName;
+    if (!d.profileImage && user.photoURL) patch.profileImage = user.photoURL;
+    if (!d.email && user.email) patch.email = user.email;
+    if (user.emailVerified && !d.emailVerified) patch.emailVerified = true;
+    if (Object.keys(patch).length) await updateDoc(ref, patch).catch(()=>{});
+  }
+}
+function wireSocial(next) {
+  document.querySelectorAll("[data-social]").forEach(btn => btn.onclick = async () => {
+    const provider = btn.dataset.social === "google" ? new GoogleAuthProvider() : new FacebookAuthProvider();
+    btn.disabled = true;
+    try {
+      const cred = await signInWithPopup(auth, provider);
+      await ensureSocialProfile(cred.user);
+      location.href = cred.user.emailVerified ? next : "/verify-email";
+    } catch(err) { $("#authMsg").innerHTML = errBox(err); btn.disabled = false; }
+  });
+}
 function renderLogin(el) {
   if (me) { location.href = "/dashboard"; return; }
   const rawNext = new URLSearchParams(location.search).get("next") || "";
   const next = rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "/dashboard";
   el.innerHTML = authShell("Welcome back", "Log in to your CampusCart account", `
+    ${socialButtons()}
     <form id="loginForm">
       <label class="f">Email</label><input class="in" id="email" type="email" required autocomplete="email" placeholder="you@university.edu">
       <label class="f">Password</label><input class="in" id="password" type="password" required autocomplete="current-password" placeholder="Your password">
@@ -1030,6 +1074,7 @@ function renderLogin(el) {
       location.href = cred.user.emailVerified ? next : "/verify-email";
     } catch(err) { $("#authMsg").innerHTML = errBox(err); btn.disabled = false; btn.textContent = "Log in →"; }
   };
+  wireSocial(next);
 }
 function renderSignup(el) {
   if (me && me.emailVerified) { location.href = "/dashboard"; return; }
@@ -1037,6 +1082,7 @@ function renderSignup(el) {
   if (rawNext.startsWith("/") && !rawNext.startsWith("//"))
     try { sessionStorage.setItem("campuscart-next", rawNext); } catch(e) {}
   el.innerHTML = authShell("Create account", "Join CampusCart — create your free student account", `
+    ${socialButtons()}
     <form id="signupForm">
       <label class="f">Full name</label><input class="in" id="fullName" required placeholder="Your full name">
       <label class="f">Email</label><input class="in" id="email" type="email" required autocomplete="email" placeholder="you@university.edu">
@@ -1073,6 +1119,7 @@ function renderSignup(el) {
       location.href = "/verify-email";
     } catch(err) { $("#authMsg").innerHTML = errBox(err); btn.disabled = false; btn.textContent = "Create account →"; }
   };
+  wireSocial("/dashboard");
 }
 function renderVerify(el) {
   if (!me) { location.href = "/login?next=/verify-email"; return; }

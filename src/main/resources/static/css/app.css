@@ -270,6 +270,14 @@ body[data-page="index"] footer.site .base{border-top-color:rgba(43,35,64,.12)}
 .row-actions{display:flex;gap:8px;flex-wrap:wrap}
 .auth-wrap{max-width:520px;margin:38px auto}
 .auth-wrap .card{padding:36px}
+.social-auth{display:grid;gap:10px;margin-bottom:6px}
+.btn.social-btn{background:#fff;color:#1f2430;border:1.5px solid #d8dbe3;box-shadow:none}
+.btn.social-btn:hover{background:#f4f5f8}
+html[data-theme="dark"] .btn.social-btn{background:#23263a;color:#f2f2f2;border-color:#3a3e58}
+html[data-theme="dark"] .btn.social-btn:hover{background:#2b2f47}
+.auth-divider{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:12.5px;margin:8px 0 2px}
+.auth-divider::before,.auth-divider::after{content:"";flex:1;height:1px;background:#d8dbe3}
+html[data-theme="dark"] .auth-divider::before,html[data-theme="dark"] .auth-divider::after{background:#3a3e58}
 .google-note{text-align:center;color:var(--muted);font-size:13.5px;margin-top:18px}
 
 /* product detail */
